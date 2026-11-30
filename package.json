@@ -64,6 +64,8 @@
   "scripts": {
     "test": "node --test connector.test.mjs policy.test.mjs",
     "prepare": "node -e \"try{require('child_process').execSync('git rev-parse --git-dir',{stdio:'ignore'});require('child_process').execSync('git config core.hooksPath .githooks')}catch{}\"",
-    "leak-check": "node scripts/leak-check.mjs"
+    "leak-check": "node scripts/leak-check.mjs",
+    "ci:build": "sh scripts/ci-check.sh",
+    "ci:deploy": "npx --yes wrangler@4.161.0 deploy"
   }
 }

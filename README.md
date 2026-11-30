@@ -7,7 +7,6 @@
   <a href="https://github.com/unfold-research/bioswarm/blob/main/protocol/bioswarm.v1.md"><img alt="Protocol: bioswarm.v1" src="https://img.shields.io/badge/protocol-bioswarm.v1-17130d"></a>
   <img alt="Node 22+" src="https://img.shields.io/badge/node-%E2%89%A522-17130d">
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-b0631a">
-  <a href="https://github.com/unfold-research/bioswarm-plugin/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/unfold-research/bioswarm-plugin/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
 # BioSwarm plugin
@@ -178,7 +177,7 @@ npm test        # real Pi sessions with a fixture model; no API key, no network
 The field, wave and policy logic is in `coordination.js` and `policy.js`; the Pi wiring is in `index.js`. Releases
 follow the [BioSwarm versioning rules](https://github.com/unfold-research/bioswarm/blob/main/docs/VERSIONING.md).
 
-Every commit passes a leak check (pre-commit hook turned on by `npm install`, and a required `leak-check` workflow):
+Every commit passes a leak check (pre-commit hook turned on by `npm install`, and the required release gates in `scripts/ci-check.sh`, run by Cloudflare Workers Builds on every push and pull request):
 no secrets, personal data or private references, and GitHub noreply commit e-mails only. Contributions are welcome: read [CONTRIBUTING](https://github.com/unfold-research/.github/blob/main/CONTRIBUTING.md)
 and report vulnerabilities privately as described in [SECURITY](https://github.com/unfold-research/.github/blob/main/SECURITY.md).
 

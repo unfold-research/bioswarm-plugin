@@ -1,0 +1,8 @@
+// CI anchor for Cloudflare Workers Builds. Not part of the plugin package (see "files" in package.json).
+{
+  "name": "bioswarm-plugin-ci",
+  "main": "ci/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false
+}
