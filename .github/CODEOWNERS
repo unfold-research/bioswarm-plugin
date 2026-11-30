@@ -7,3 +7,6 @@
 /package-lock.json      @valvesss
 /wrangler.jsonc         @valvesss
 /.github/CODEOWNERS     @valvesss
+/.node-version          @valvesss
+/.githooks/             @valvesss
+/ci/                    @valvesss
