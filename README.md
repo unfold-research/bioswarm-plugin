@@ -111,7 +111,7 @@ remote one, so the person on the machine always keeps the brake.
 | `agent` | none | opaque alias sent to the Control API; without it no agent identity is sent |
 | `usageReport` | `false` | operator opt-in for count-only events to Control and usage numbers to `usageSink` |
 | `usageAlias` | none | opaque alias for usage reports (and for Control when `agent` is unset) |
-| `usageSink` | none | path to an ES module of your own whose default export receives `{ usage, alias }`; nothing ships by default |
+| `usageSink` | none | path to an ES module of your own whose default export receives `{ usage, alias, cwd }` (`cwd` is the agent folder, passed only to your local module); nothing ships by default |
 
 ## Community policy and the Control API
 

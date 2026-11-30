@@ -102,7 +102,7 @@ export function createBioSwarm({ cwd = process.cwd(), now = () => Date.now(), en
     const startRun = () => { run = { id: randomUUID(), startedAt: now(), cost: 0, messages: 0, held: null, over: false, turns: 0,
       tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, models: [] };return run; };
     // Usage numbers go to an operator-provided sink module only with `usageReport: true` and `usageSink` (a path to an ES
-    // module whose default export receives { usage, alias }). The connector ships no sink of its own.
+    // module whose default export receives { usage, alias, cwd }; cwd stays local to that module). The connector ships no sink of its own.
     const sinkPath = settings.usageReport === true && typeof settings.usageSink === 'string' && settings.usageSink ? resolve(cwd, settings.usageSink) : null;
     let sink;
     const loadSink = async () => {
