@@ -71,7 +71,7 @@ Requires Node.js 22 or later and [Pi](https://github.com/earendil-works/pi) 1.5.
 agent on the Pi provider).
 
 ```sh
-npm install -g github:unfold-research/bioswarm-plugin
+npm install -g https://github.com/unfold-research/bioswarm-plugin/releases/download/v0.4.0/unfold-bioswarm-pi-0.4.0.tgz
 
 bioswarm-pi install                    # links the plugin into ~/.pi/agent/extensions/bioswarm
 bioswarm-pi on  path/to/agent-folder   # writes path/to/agent-folder/.bioswarm
