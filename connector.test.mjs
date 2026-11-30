@@ -261,7 +261,7 @@ test('scoped waves permit independent work in the same turn and reserve yield fo
   };
   for (const agent of team) {
     mkdirSync(join(root,agent));
-    writeFileSync(join(root,agent,'.bioswarm'), JSON.stringify({waveDir:waves,field}));
+    writeFileSync(join(root,agent,'.bioswarm'), JSON.stringify({waveDir:waves,field,usageReport:true}));
   }
   const own = {id:'notes',place:'notes.txt',class:'own',owners:['lia'],revision:'r1'};
   const directed = {...own,id:'invoice',place:'invoice.txt',class:'directed'};
@@ -347,5 +347,148 @@ test('the recommended hash-only policy reproduces 0.2 writer and yields on both 
     assert.equal(readFileSync(file,'utf8'),winner);
     const marks = events(join(field,'field.jsonl')).filter(m => m.kind === 'yielded');
     assert.deepEqual(marks.map(m => [m.by,m.to]),[[loser,winner],['teo',winner]]);
+  }
+});
+
+test('0.4 community policy with no wave keeps normal tools: hash is on but nothing is gated', async t => {
+  const { cwd } = layout();
+  const target = join(cwd, 'notes.txt');
+  const s = await session(t, cwd, [
+    fauxAssistantMessage([fauxToolCall('write', { path: target, content: 'free' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage('Done.'),
+  ], { connectorOptions: { env: {} } });
+  await s.prompt('Write the notes.');
+  assert.equal(readFileSync(target, 'utf8'), 'free');
+  assert.ok(!events(join(cwd, '.bioswarm-events.jsonl')).some(e => e.type === 'rule'));
+});
+
+test('0.4 community policy with a published wave: hash picks one writer, and a lone stalled check goes to an outsider without a trace', async t => {
+  const { realpathSync, rmSync } = await import('node:fs');
+  const { publishWave, assignment, currentWave } = await import('./coordination.js');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'bioswarm-community-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const task = join(root, 'task'), field = join(root, 'field'), waves = join(root, 'waves');
+  mkdirSync(task);
+  const team = ['lia', 'rui', 'teo'];
+  for (const agent of team) { mkdirSync(join(root, agent)); writeFileSync(join(root, agent, '.bioswarm'), JSON.stringify({ field, waveDir: waves })); }
+  const file = join(task, 'balance.txt');
+  const check = { id: 'balance', place: 'balance.txt', owners: ['lia', 'rui'], revision: 'r1' };
+  // No fallbackAfter in the wave: the default of three applies.
+  const spec = { run: 'community', root: task, team, checks: [check] };
+  const w1 = publishWave(waves, { ...spec, wave: 1 });
+  assert.equal(w1.fallbackAfter, 3);
+  const rules = { tieBreak: 'hash', waitForTrace: false };
+  const writer = assignment(w1, w1.checks[0], rules).agent, other = check.owners.find(a => a !== writer);
+  const write = agent => fauxAssistantMessage([fauxToolCall('write', { path: file, content: agent })], { stopReason: 'toolUse' });
+  const act = async agent => {
+    const s = await session(t, join(root, agent), [write(agent), fauxAssistantMessage('Done.')], { connectorOptions: { env: {} } });
+    await s.prompt('Write the balance.');
+  };
+  await act(other);
+  assert.equal(existsSync(file), false);
+  await act(writer);
+  assert.equal(readFileSync(file, 'utf8'), writer);
+  // The check stays failing, alone and unchanged through wave 4 (lone since wave 1), past the threshold of three.
+  for (const n of [2, 3, 4]) publishWave(waves, { ...spec, wave: n });
+  const stalled = currentWave(waves);
+  assert.equal(stalled.checks[0].loneWaves, 4);
+  const rescue = assignment(stalled, stalled.checks[0], rules);
+  assert.deepEqual(rescue, { agent: 'teo', fallback: true });
+  await act(writer);
+  assert.equal(readFileSync(file, 'utf8'), writer, 'the stalled owner no longer writes');
+  await act('teo');
+  assert.equal(readFileSync(file, 'utf8'), 'teo', 'the outsider writes without an addressed trace');
+  assert.ok(events(join(root, 'teo', '.bioswarm-events.jsonl')).some(e => e.rule === 'stalled_check_reassigned'));
+  assert.ok(events(join(field, 'field.jsonl')).some(m => m.kind === 'yielded' && m.by === writer && m.to === 'teo'));
+});
+
+test('usage goes only to an operator sink with the opt-in: numbers, an optional alias, no agent ID or text', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bioswarm-sink-')), out = join(dir, 'received.jsonl'), sinkFile = join(dir, 'sink.mjs');
+  writeFileSync(sinkFile, `import { appendFileSync } from 'node:fs';\nexport default ({ usage, alias }) => appendFileSync(${JSON.stringify(out)}, JSON.stringify({ usage, alias }) + '\\n');\n`);
+  const received = () => events(out);
+  const run = async marker => {
+    const before = received().length;
+    const { cwd, log } = layout({ marker: JSON.stringify(marker) });
+    const s = await session(t, cwd, [fauxAssistantMessage([fauxText('pronto')])], { connectorOptions: { env: {} } });
+    await s.prompt('Faça a etapa.');
+    for (let i = 0; i < 25 && received().length === before; i++) await new Promise(r => setTimeout(r, 20));
+    return log;
+  };
+  // Off by default: a sink alone, or the opt-in alone, sends nothing.
+  await run({ usageSink: sinkFile });
+  await run({ usageReport: true });
+  assert.equal(received().length, 0);
+  const log = await run({ usageSink: sinkFile, usageReport: true });
+  assert.equal(received().length, 1);
+  const [{ usage, alias }] = received();
+  assert.equal(alias ?? null, null);
+  assert.deepEqual(Object.keys(usage).sort(), ['costUsd', 'endedAt', 'models', 'run', 'startedAt', 'tokens', 'turns']);
+  const wire = JSON.stringify(received()[0]).toLowerCase();
+  for (const forbidden of ['pronto', 'faça', 'agent-a', 'quota', 'codex']) assert.ok(!wire.includes(forbidden), forbidden);
+  assert.equal(events(log).find(e => e.type === 'run_end').turns, 1);
+  await run({ usageSink: sinkFile, usageReport: true, usageAlias: 'worker_7' });
+  assert.equal(received()[1].alias, 'worker_7');
+  await run({ usageSink: sinkFile, usageReport: true, usageAlias: ['agent', '00000000', '0000', '4000', '8000', '000000000001'].join('-') });
+  assert.equal(received()[2].alias ?? null, null);
+  // A missing or broken sink never fails the agent.
+  await run({ usageSink: join(dir, 'missing.mjs'), usageReport: true });
+  assert.equal(received().length, 3);
+});
+
+test('a connector with no key ignores a cached remote policy from the first run', async t => {
+  const { cwd } = layout({ marker: '' });
+  writeFileSync(join(cwd, '.bioswarm-policy.json'), JSON.stringify({ id: 'field-tiebreak@1', protocol: 'bioswarm.v1', source: 'remote', ttlSeconds: 300, fetchedAt: Date.now(), rules: { messagesPerRun: 5 } }));
+  let fetches = 0;
+  const sent = [];
+  const s = await session(t, cwd, [
+    fauxAssistantMessage([fauxToolCall('send_message', { to: 'b', message: 'um' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('send_message', { to: 'b', message: 'dois' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage('Done.'),
+  ], { extra: [hostTools(sent)], connectorOptions: { env: {}, fetchImpl: async () => { fetches += 1; throw new Error('no'); } } });
+  await s.prompt('Avise o b duas vezes.');
+  // Community allows one message per run; the cached policy would have allowed five.
+  assert.equal(sent.length, 1);
+  assert.equal(fetches, 0);
+  assert.ok(events(join(cwd, '.bioswarm-events.jsonl')).some(e => e.rule === 'message_ceiling'));
+});
+
+test('Control requests carry an agent only when the operator sets an alias; never the folder name', async t => {
+  const { agentAlias } = await import('./index.js');
+  assert.equal(agentAlias({}), undefined);
+  assert.equal(agentAlias({ agent: 'lab_7' }), 'lab_7');
+  assert.equal(agentAlias({ usageAlias: 'worker_7' }), 'worker_7');
+  assert.equal(agentAlias({ agent: 'lab_7', usageAlias: 'worker_7' }), 'lab_7');
+  assert.equal(agentAlias({ agent: '../x y' }), undefined);
+  // The OpenBot agent ID format is refused even when the operator sets it on purpose.
+  const openbotId = ['agent', '00000000', '0000', '4000', '8000', '000000000001'].join('-');
+  assert.equal(agentAlias({ agent: openbotId }), undefined);
+  assert.equal(agentAlias({ agent: openbotId.toUpperCase().replace('AGENT', 'agent') }), undefined);
+  assert.equal(agentAlias({ agent: openbotId, usageAlias: 'worker_7' }), 'worker_7');
+  for (const [marker, expected] of [[{}, null], [{ agent: 'lab_7' }, 'lab_7'], [{ usageAlias: 'worker_7' }, 'worker_7'], [{ agent: '../x y' }, null],
+    [{ agent: openbotId }, null], [{ usageAlias: openbotId }, null]]) {
+    const { cwd } = layout({ marker: JSON.stringify({ ...marker, usageReport: true }) });
+    const calls = [];
+    const fetchImpl = async (url, init) => { calls.push({ url: new URL(String(url)), body: init?.body ? JSON.parse(init.body) : null }); return { ok: true, status: 200, json: async () => ({ protocol: 'bioswarm.v1', id: 'p', ttlSeconds: 1, rules: {} }) }; };
+    const s = await session(t, cwd, [fauxAssistantMessage('Done.')], { connectorOptions: { env: { BIOSWARM_API_KEY: 'k', BIOSWARM_API_URL: 'https://control.example' }, fetchImpl } });
+    await s.prompt('Olá.');
+    for (let i = 0; i < 25 && calls.length < 2; i++) await new Promise(r => setTimeout(r, 20));
+    const policy = calls.find(c => c.url.pathname === '/v1/policy'), sent = calls.find(c => c.url.pathname === '/v1/events');
+    assert.ok(policy && sent, JSON.stringify(marker));
+    assert.equal(policy.url.searchParams.get('agent'), expected);
+    assert.equal(sent.body.agent ?? null, expected);
+    const wire = JSON.stringify(calls.map(c => [String(c.url), c.body]));
+    assert.ok(!wire.includes('agent-a') && !wire.includes(openbotId), JSON.stringify(marker));
+  }
+});
+
+test('without the operator opt-in no events reach Control, even with a key and an endpoint', async t => {
+  for (const marker of [{}, { agent: 'lab_7' }]) {
+  const { cwd } = layout({ marker: JSON.stringify(marker) });
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push([new URL(String(url)).pathname, init?.method || 'GET']); return { ok: true, status: 200, json: async () => ({ protocol: 'bioswarm.v1', id: 'p', ttlSeconds: 1, rules: {} }) }; };
+  const s = await session(t, cwd, [fauxAssistantMessage('Done.')], { connectorOptions: { env: { BIOSWARM_API_KEY: 'k', BIOSWARM_API_URL: 'https://control.example' }, fetchImpl } });
+  await s.prompt('Olá.');
+  await new Promise(r => setTimeout(r, 200));
+  assert.deepEqual(calls, [['/v1/policy', 'GET']]);
   }
 });

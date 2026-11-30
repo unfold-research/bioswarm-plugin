@@ -1,4 +1,4 @@
-// BioSwarm connector for Pi agents (OpenBot hosts Pi through RPC): bio-inspired coordination rules held in code,
+// BioSwarm connector for Pi agents (OpenBot hosts Pi as a child process): bio-inspired coordination rules held in code,
 // inside the agent loop. Open source (Apache-2.0). It does nothing unless the agent's folder holds a `.bioswarm`
 // file, so one agent can be switched on without touching the others. The `.bioswarm` file may hold JSON settings.
 //
@@ -8,10 +8,12 @@
 // coordination money went; a per-turn spending ceiling cannot be set from outside the loop.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {assignment, checkAt, currentWave, matchesTrace, traceRequired, validDestination} from './coordination.js';
 import { Type } from 'typebox';
-import { loadPolicy, mergeConfig, readCache, sendEvents } from './policy.js';
+import { apiEndpoint, COMMUNITY_POLICY, loadPolicy, mergeConfig, readCache, sendEvents, setsCoordination } from './policy.js';
 
 // messagesPerSession (off by default) caps messages to other agents over the whole session, that is, until the host
 // starts a new chat. messagesPerRun alone resets at every turn, so a back-and-forth across turns escapes it.
@@ -34,21 +36,37 @@ export function messageCall(toolName, input) {
 }
 const messageText = args => String(args?.message ?? args?.text ?? args?.content ?? args?.body ?? '');
 
+// The agent identity sent to the Control API (policy query and events): only an alias the operator sets in `.bioswarm`
+// (`agent`, else `usageAlias`). Without one the field is omitted; it is never derived from the folder or host.
+// An alias in the OpenBot agent ID format (`agent-<uuid>`) is refused even when set: aliases must be opaque.
+const AGENT_ID = /^agent-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const opaqueAlias = (value, pattern) => typeof value === 'string' && pattern.test(value) && !AGENT_ID.test(value);
+export function agentAlias(settings = {}) {
+  for (const value of [settings.agent, settings.usageAlias])
+    if (opaqueAlias(value, /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/)) return value;
+  return undefined;
+}
+
 export function createBioSwarm({ cwd = process.cwd(), now = () => Date.now(), env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const marker = join(cwd, '.bioswarm');
   return pi => {
     if (!existsSync(marker)) return;
     let settings = {};
     try { const text = readFileSync(marker, 'utf8').trim();settings = text ? JSON.parse(text) : {}; } catch { settings = {}; }
-    const remote = { apiUrl: env.BIOSWARM_API_URL || settings.apiUrl, apiKey: env.BIOSWARM_API_KEY, cacheFile: join(cwd, '.bioswarm-policy.json'), agent: basename(cwd), fetchImpl };
-    const cachedPolicy = readCache(remote.cacheFile);
-    let policyId = cachedPolicy?.id || 'community-0';
+    const remote = { apiUrl: env.BIOSWARM_API_URL || settings.apiUrl, apiKey: env.BIOSWARM_API_KEY, insecure: env.BIOSWARM_API_INSECURE === '1', cacheFile: join(cwd, '.bioswarm-policy.json'), agent: agentAlias(settings), fetchImpl };
+    // Without a key or a valid endpoint a cached remote policy is ignored, as in loadPolicy: community runs from the start.
+    const cachedPolicy = remote.apiKey && apiEndpoint(remote.apiUrl, remote) ? readCache(remote.cacheFile) : null;
+    let policyId = cachedPolicy?.id || COMMUNITY_POLICY.id;
     const { apiUrl: _apiUrl, ...localSettings } = settings;
     let config = { ...DEFAULTS, ...mergeConfig(cachedPolicy?.rules, localSettings) };
+    // Coordination chosen by a policy or the local marker binds even before a wave exists (the runner publishes first).
+    // The community default binds only once a wave is published, so an agent with no runner keeps its normal tools.
+    let explicitCoordination = setsCoordination(cachedPolicy?.rules) || setsCoordination(localSettings);
     // Refresh the remote policy at the start of each run; never longer than the policy client's timeout.
     const refreshPolicy = async () => {
       const { policy, source } = await loadPolicy(remote);
       config = { ...DEFAULTS, ...mergeConfig(policy.rules, localSettings) };
+      explicitCoordination = (source !== 'community' && setsCoordination(policy.rules)) || setsCoordination(localSettings);
       if (policy.id !== policyId || source === 'remote') log({ type: 'policy', kind: source });
       policyId = policy.id;
     };
@@ -71,7 +89,7 @@ export function createBioSwarm({ cwd = process.cwd(), now = () => Date.now(), en
     const marks = () => { try { return readFileSync(fieldFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return []; } };
     // A file is taken while its latest taken/released mark is a taken one left by another agent.
     const waveDir = settings.waveDir ? resolve(cwd,settings.waveDir) : join(fieldDir,'waves');
-    const coordinated = () => config.waitForTrace===true || config.tieBreak==='hash';
+    const coordinated = () => (config.waitForTrace===true || config.tieBreak==='hash') && (explicitCoordination || existsSync(join(waveDir,'wave-1.json')));
     const appendMark = mark => {
       appendFileSync(fieldFile,JSON.stringify({...mark,by:self,at:now()})+'\n');
       log({type:'mark',kind:mark.kind, ...(mark.class ? {wave:mark.wave,check:mark.check,class:mark.class} : {})});
@@ -81,7 +99,18 @@ export function createBioSwarm({ cwd = process.cwd(), now = () => Date.now(), en
     // gateRounds lives outside `run`: a continuation the gate requests starts a new low-level run (agent_start), and a
     // counter kept in `run` would reset there and loop forever. It resets only when the agent really settles.
     let run = null, sessionMessages = 0, gateRounds = 0;
-    const startRun = () => { run = { cost: 0, messages: 0, held: null, over: false };return run; };
+    const startRun = () => { run = { id: randomUUID(), startedAt: now(), cost: 0, messages: 0, held: null, over: false, turns: 0,
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, models: [] };return run; };
+    // Usage numbers go to an operator-provided sink module only with `usageReport: true` and `usageSink` (a path to an ES
+    // module whose default export receives { usage, alias, cwd }; cwd stays local to that module). The connector ships no sink of its own.
+    const sinkPath = settings.usageReport === true && typeof settings.usageSink === 'string' && settings.usageSink ? resolve(cwd, settings.usageSink) : null;
+    let sink;
+    const loadSink = async () => {
+      if (sink !== undefined) return sink;
+      try { const m = existsSync(sinkPath) ? await import(pathToFileURL(sinkPath).href) : null;sink = typeof m?.default === 'function' ? m.default : null; } catch { sink = null; }
+      return sink;
+    };
+    const usageAlias = opaqueAlias(settings.usageAlias, /^[A-Za-z0-9_-]{1,64}$/) ? settings.usageAlias : null;
 
     pi.registerTool({
       name: 'leave_mark', label: 'Leave a mark',
@@ -150,11 +179,22 @@ export function createBioSwarm({ cwd = process.cwd(), now = () => Date.now(), en
       const content = `BioSwarm acceptance gate: o trabalho ainda não pode ser dado como pronto.${missing.length ? `\nFaltam testes próprios em ${g.checks || 'checks'}/ para: ${missing.join(', ')}. Para cada pacote, escreva ${g.checks || 'checks'}/<pacote>.test.mjs cobrindo TODO o contrato do TASK.md (não só os defeitos relatados).` : ''}${r.status !== 0 ? `\n\`${g.command}\` falhou:\n${tail || '(sem detalhe)'}` : ''}\nCorrija e rode de novo antes de responder.`;
       return { entries: [...event.entries, { type: 'custom_message', customType: 'bioswarm-accept-gate', content, display: false }], continue: true };
     });
-    pi.on('agent_settled', async () => { gateRounds = 0; if (run) log({ type: 'run_end', costUsd: Number(run.cost.toFixed(6)), messages: run.messages, over: run.over });run = null;
-      const batch = pending.splice(0);void sendEvents({ apiUrl: remote.apiUrl, apiKey: remote.apiKey, agent: remote.agent, policyId, events: batch, fetchImpl }); });
+    pi.on('agent_settled', async () => { gateRounds = 0;
+      if (run) {
+        const usage = { run: run.id, startedAt: run.startedAt, endedAt: now(), tokens: run.tokens, costUsd: Number(run.cost.toFixed(6)), turns: run.turns,
+          models: run.models.slice(0, 8) };
+        log({ type: 'run_end', costUsd: usage.costUsd, messages: run.messages, over: run.over, turns: run.turns, tokens: run.tokens });
+        if (sinkPath && run.turns) void loadSink().then(f => f?.({ usage, alias: usageAlias, cwd })).catch(() => {});
+      }
+      run = null;
+      // Count-only events go to Control only with the same operator opt-in as usage (`usageReport: true`).
+      const batch = pending.splice(0);if (settings.usageReport === true) void sendEvents({ apiUrl: remote.apiUrl, apiKey: remote.apiKey, insecure: remote.insecure, agent: remote.agent, policyId, events: batch, fetchImpl }); });
     pi.on('message_end', async event => {
       if (event.message?.role !== 'assistant') return;
-      const current = run || startRun();current.cost += event.message.usage?.cost?.total || 0;
+      const current = run || startRun(), usage = event.message.usage || {};current.cost += usage.cost?.total || 0;current.turns += 1;
+      for (const k of ['input', 'output', 'cacheRead', 'cacheWrite']) current.tokens[k] += Number.isFinite(usage[k]) ? usage[k] : 0;
+      const model = event.message.provider && event.message.model ? `${event.message.provider}/${event.message.model}` : null;
+      if (model && !current.models.includes(model)) current.models.push(model);
       if (!current.over && current.cost > config.runBudgetUsd) { current.over = true;log({ type: 'rule', rule: 'run_budget', costUsd: Number(current.cost.toFixed(6)) }); }
     });
 

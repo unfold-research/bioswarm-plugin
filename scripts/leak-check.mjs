@@ -21,12 +21,15 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', maxBuffer: 1 << 30 });
 const args = process.argv.slice(2);
 
-if (args[0] === '--hash') { for (const w of args.slice(1)) console.log(sha(SALT + w.toLowerCase())); process.exit(0); }
+// A term is its lowercase alphanumeric words joined by one space, so "Foo-Bar" and "foo bar" hash the same. Phrases of
+// up to three words are matched against consecutive words of each line.
+const normalize = (t) => (t.toLowerCase().match(/[a-z0-9]+/g) || []).join(' ');
+if (args[0] === '--hash') { for (const w of args.slice(1)) console.log(sha(SALT + normalize(w))); process.exit(0); }
 
 const readLines = (p) => existsSync(p) ? readFileSync(p, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')) : [];
 const TERMS = new Set(readLines('.leakcheck/terms'));
 // Extra plain-text terms a maintainer keeps outside the repository.
-for (const t of readLines(join(homedir(), '.config', 'unfold', 'leak-terms'))) TERMS.add(sha(SALT + t.toLowerCase()));
+for (const t of readLines(join(homedir(), '.config', 'unfold', 'leak-terms'))) TERMS.add(sha(SALT + normalize(t)));
 const ALLOW = new Set(readLines('.leakcheck/allow'));
 
 const AUTHOR_OK = /(@users\.noreply\.github\.com|^noreply@github\.com)$/i;
@@ -70,7 +73,13 @@ function scan(path, text) {
     for (const [name, re] of RULES) if (re.test(line)) hits.push(name);
     if (PROSE.test(path) && MONEY.test(line)) hits.push('dollar amount');
     for (const m of line.matchAll(IPV4)) if (publicIp(m[1], m[2], m[3], m[4])) { hits.push('public IP'); break; }
-    if (TERMS.size) for (const w of line.toLowerCase().match(/[a-z0-9]+/g) || []) if (w.length > 2 && TERMS.has(sha(SALT + w))) { hits.push('private term'); break; }
+    if (TERMS.size) {
+      const words = line.toLowerCase().match(/[a-z0-9]+/g) || [];
+      found: for (let i = 0; i < words.length; i++) for (let n = 1; n <= 3 && i + n <= words.length; n++) {
+        const term = words.slice(i, i + n).join(' ');
+        if ((n > 1 || term.length > 2) && TERMS.has(sha(SALT + term))) { hits.push('private term'); break found; }
+      }
+    }
     if (!hits.length) return;
     const key = `${path}\t${sha(line.trim())}`;
     if (!ALLOW.has(key)) out.push({ path, line: i + 1, hits, key });
