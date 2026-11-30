@@ -23,7 +23,7 @@ Why code and not a prompt? It is the first thing [Unfold Research](https://githu
 measured: a rule binds only when code applies it to the state of the work. Written in an instruction file, it is advice.
 
 > [!NOTE]
-> Pre-release (0.3.1). The interface may change between minor versions. Waiting for an addressed trace is experimental
+> Pre-release (0.4.0). The interface may change between minor versions. Waiting for an addressed trace is experimental
 > and off by default. See [What the research says](#what-the-research-says) before you expect any gain.
 
 ## Contents
@@ -103,26 +103,37 @@ remote one, so the person on the machine always keeps the brake.
 | `messageChars` | `600` | longest message to another agent |
 | `messagesPerSession` | `null` | optional ceiling across a whole chat |
 | `gate` | `null` | acceptance gate: `{ dir, command, checks, packages, rounds, timeoutMs }` |
-| `tieBreak` | from policy | `"hash"` turns on the hash tie-break on published waves |
+| `tieBreak` | `"hash"` (community policy) | hash tie-break on published waves; `null` turns it off |
 | `waitForTrace` | `false` | experimental addressed-trace rule |
-| `fallbackAfter` | from policy | waves before an unchanged single check is reassigned to an outside teammate |
+| `fallbackAfter` | wave value, else `3` | waves before an unchanged single check is reassigned to an outside teammate |
 | `field` | host shared folder | path of the shared field |
-| `apiUrl` | none | BioSwarm Control API endpoint |
+| `apiUrl` | none | HTTPS origin of a Control API (also `BIOSWARM_API_URL`); there is no default |
+| `agent` | none | opaque alias sent to the Control API; without it no agent identity is sent |
+| `usageReport` | `false` | operator opt-in for count-only events to Control and usage numbers to `usageSink` |
+| `usageAlias` | none | opaque alias for usage reports (and for Control when `agent` is unset) |
+| `usageSink` | none | path to an ES module of your own whose default export receives `{ usage, alias }`; nothing ships by default |
 
 ## Community policy and the Control API
 
-The plugin is open; the choice of coordination strategy is a service. With `BIOSWARM_API_KEY` set, the plugin fetches a
-policy from the BioSwarm Control API at the start of each run (protocol
+The plugin is open; the choice of coordination strategy is a service. With `BIOSWARM_API_KEY` and an HTTPS endpoint
+(`BIOSWARM_API_URL` or `apiUrl`) set, the plugin fetches a policy from the BioSwarm Control API at the start of each run (protocol
 [`bioswarm.v1`](https://github.com/unfold-research/bioswarm/blob/main/protocol/bioswarm.v1.md)), caches it, and never
-blocks the agent on the network. Without a key, or offline, it runs the **community policy**: the lab's published
-defaults above. A remote policy can only set the rule keys listed in the protocol; anything else is ignored, so a
+blocks the agent on the network. Without a key or an endpoint, or offline, it runs the **community policy** (`community-1`): the lab's
+published defaults above, hash tie-break on and trace waiting off. A remote policy can only set the rule keys listed in the protocol; anything else is ignored, so a
 policy cannot reach outside the loop.
 
 ## Privacy
 
-Telemetry goes to the Control API only when you set a key. It carries kinds, tool names, counts and costs: never
-prompts, messages, file contents or paths (`policy.js`, `scrubEvent`). Locally, the plugin keeps an event record in
-`<agent>/.bioswarm-events.jsonl` with the same rule.
+- Without `BIOSWARM_API_KEY` and a valid HTTPS endpoint, the community policy runs, a cached remote policy is ignored
+  and nothing is sent. There is no default endpoint.
+- With a key and an endpoint, the plugin only fetches its policy. It never follows redirects and never puts
+  credentials in the URL.
+- Reports leave the machine only with the operator opt-in `usageReport: true`: kinds, tool names, counts, costs and
+  token numbers (`policy.js`, `scrubEvent`). Never prompts, messages, file contents, paths, provider headers or the
+  folder name.
+- Aliases (`agent`, `usageAlias`) must be opaque: they must not identify a person, a machine or an agent. They are sent
+  only when set. An alias in the agent ID format (`agent-<uuid>`) is refused and the field is omitted.
+- Locally, the plugin keeps an event record in `<agent>/.bioswarm-events.jsonl` with the same rule.
 
 ## What the research says
 
@@ -148,11 +159,11 @@ on your work. That is the question the lab is studying, in the open.
 
 ## Compatibility
 
-Plugin 0.3.1 · protocol `bioswarm.v1` · checked 2026-11-26 UTC. Full table: [COMPAT.md](COMPAT.md).
+Plugin 0.4.0 · protocol `bioswarm.v1` · checked 2026-11-30 UTC. Full table: [COMPAT.md](COMPAT.md).
 
 | Host | Version | Result |
 |---|---|---|
-| Pi | 1.5.2 (pinned), 1.6.1 (latest) | Pi session and policy suite pass |
+| Pi | 1.5.2 (pinned), 1.7.0 (latest) | Pi session and policy suite pass |
 | OpenBot | 0.78.0 (pinned), 0.80.0 (latest) | pending real Docker smoke |
 
 ## Development
