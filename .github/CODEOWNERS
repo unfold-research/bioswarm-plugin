@@ -1,0 +1,12 @@
+# Release gates and their configuration: a change needs the code owner's approval before merge (ruleset on main).
+# The gate runs from the branch under test, so these files must not change without review.
+/scripts/ci-check.sh    @valvesss
+/scripts/leak-check.mjs @valvesss
+/.leakcheck/            @valvesss
+/package.json           @valvesss
+/package-lock.json      @valvesss
+/wrangler.jsonc         @valvesss
+/.github/CODEOWNERS     @valvesss
+/.node-version          @valvesss
+/.githooks/             @valvesss
+/ci/                    @valvesss
